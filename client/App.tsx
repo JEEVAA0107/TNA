@@ -134,6 +134,11 @@ export function App() {
     return sortWorkflowsByUrgency(computed);
   }, [items, planOverrideMap]);
 
+  const existingDesignNos = useMemo(
+    () => workflows.map((wf) => wf.record.DESIGNNO),
+    [workflows],
+  );
+
   const activeDraftDesignNo = draftInput?.designNo.trim() ?? '';
   const isDraftSaved = useMemo(
     () =>
@@ -347,7 +352,7 @@ export function App() {
 
           <nav
             aria-label="Page sections"
-            className="hidden items-center gap-1 rounded-xl border border-slate-200/80 bg-[#F4F7FB] p-1 lg:flex"
+            className="no-print hidden items-center gap-1 rounded-xl border border-slate-200/80 bg-[#F4F7FB] p-1 lg:flex"
           >
             {SECTION_LINKS.map((link) => (
               <a
@@ -360,7 +365,7 @@ export function App() {
             ))}
           </nav>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="no-print flex shrink-0 items-center gap-2">
             <span
               title={
                 target
@@ -386,7 +391,7 @@ export function App() {
         </div>
 
         {/* Mobile/Tablet Horizontal Jump Links */}
-        <div className="flex gap-1.5 overflow-x-auto border-t border-slate-100 bg-[#F4F7FB]/80 px-3 py-2 lg:hidden">
+        <div className="no-print flex gap-1.5 overflow-x-auto border-t border-slate-100 bg-[#F4F7FB]/80 px-3 py-2 lg:hidden">
           {SECTION_LINKS.map((link) => (
             <a
               key={link.href}
@@ -409,6 +414,8 @@ export function App() {
           onSelectDesign={handleSelectDesignFromTable}
           afterOverviewSlot={
             <EntryFormView
+              existingDesignNos={existingDesignNos}
+              onViewExistingDesign={handleSelectDesignFromTable}
               onSuccess={handleEntrySuccess}
               onError={handleEntryError}
               onDraftChange={setDraftInput}

@@ -5,7 +5,8 @@ import {
   type ComputedDesignWorkflow,
   type StageColor,
 } from '../../shared/workflowLogic';
-import { Calendar, Database } from './Icons';
+import { Calendar, Database, Download, Printer } from './Icons';
+import { exportSingleTimelineCsv, printDashboardSection } from '../utils/exportWorkflow';
 
 interface WorkflowTimelineProps {
   workflows: ComputedDesignWorkflow[];
@@ -119,7 +120,7 @@ export function WorkflowTimeline({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="no-print flex flex-wrap items-center gap-2">
           <label htmlFor="timeline-select-design" className="sr-only">
             Select Design
           </label>
@@ -147,6 +148,24 @@ export function WorkflowTimeline({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => exportSingleTimelineCsv(selectedWorkflow)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#1E3A5F] shadow-2xs transition hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => printDashboardSection('timeline')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#2A4F7C]"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>Print Timeline</span>
+          </button>
         </div>
       </div>
 
@@ -274,7 +293,7 @@ export function WorkflowTimeline({
       </div>
 
       {/* Desktop Detailed Stage Table */}
-      <div className="mt-3.5 hidden overflow-x-auto rounded-xl border border-slate-200 lg:block">
+      <div className="print-table-show mt-3.5 hidden overflow-x-auto rounded-xl border border-slate-200 lg:block">
         <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
           <thead className="bg-[#EEF3F8] text-[#1E3A5F]">
             <tr>
@@ -360,7 +379,7 @@ export function WorkflowTimeline({
       </div>
 
       {/* Mobile & Tablet Full-Fit Stage Cards */}
-      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:hidden">
+      <div className="print-cards-hide mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:hidden">
         {selectedWorkflow.stages.map((stage) => {
           const st = COLOR_STYLES[stage.color];
           const isCurrent = stage.column === currentStageColumn;

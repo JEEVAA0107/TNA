@@ -24,6 +24,11 @@ import {
   buildAuthorizedSelectStatement,
   UnauthorizedDatabaseOperationError,
 } from '../server/sqlBuilder.js';
+import {
+  buildDesignsSummaryCsv,
+  buildSingleTimelineCsv,
+  escapeCsvCell,
+} from '../client/utils/exportWorkflow.js';
 
 const VALID_SAMPLE = {
   DESIGNNO: 'DES001',
@@ -498,4 +503,41 @@ test('HTTP API serves GET /api/ibpo-designs, GET /api/cloth-wf, safe /api/health
   } finally {
     await srv.close();
   }
+});
+
+test('CSV export builders escape formulas and include all 9 production stages', () => {
+  assert.equal(escapeCsvCell('=1+1'), "'=1+1");
+  assert.equal(escapeCsvCell(-5), '-5');
+  assert.equal(escapeCsvCell('A, "B"'), '"A, ""B"""');
+
+  const wf = computeDesignWorkflow(
+    {
+      record: { ...VALID_SAMPLE, DESIGNNO: 'DEPL000-12566' },
+      ibpoNo: '12566',
+      orderDate: '2026-12-09',
+      targetDate: null,
+      targetTotalDays: null,
+      stageActuals: {
+        WEAVING: {
+          actualDate: '2026-12-09',
+          qty: 29.4,
+          lastRef: 'DC # 98',
+          sourceTable: 'dbo.Vendor_Cloth_Inw',
+        },
+      },
+    },
+    undefined,
+    '2026-12-11',
+  );
+
+  const summaryCsv = buildDesignsSummaryCsv([wf]);
+  assert.match(summaryCsv, /Grey Yarn \/ Grey Fabric \(Days\)/);
+  assert.match(summaryCsv, /Greigh Inspection \(Days\)/);
+  assert.match(summaryCsv, /DEPL000-12566,#12566/);
+
+  const timelineCsv = buildSingleTimelineCsv(wf);
+  const timelineLines = timelineCsv.split('\r\n');
+  assert.equal(timelineLines.length, 10); // 1 header + 9 stages
+  assert.match(timelineCsv, /dbo\.Vendor_Cloth_Inw/);
+  assert.match(timelineCsv, /DC # 98/);
 });

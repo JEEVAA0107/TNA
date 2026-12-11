@@ -102,3 +102,33 @@
     }
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body[data-print-target='table'] #timeline {
+    display: none !important;
+  }
+
+  body[data-print-target='timeline'] #overview,
+  body[data-print-target='timeline'] #entry,
+  body[data-print-target='timeline'] #table {
+    display: none !important;
+  }
+
+  .print-table-show {
+    display: block !important;
+  }
+
+  .print-cards-hide {
+    display: none !important;
+  }
+}

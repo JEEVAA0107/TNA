@@ -4,12 +4,15 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   Filter,
   Layers,
   Loader2,
+  Printer,
   Search,
   TrendingUp,
 } from './Icons';
+import { exportDesignsSummaryCsv, printDashboardSection } from '../utils/exportWorkflow';
 import { CLT_WF_STAGE_COLUMNS } from '../../shared/cltWfSchema';
 import {
   formatDisplayDate,
@@ -233,13 +236,33 @@ export function HomeView({
               SQL Server actual dates below.
             </p>
           </div>
-          <span className="self-start rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700 sm:self-auto">
-            Showing {filteredWorkflows.length} of {workflows.length} designs
-          </span>
+          <div className="no-print flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+              Showing {filteredWorkflows.length} of {workflows.length} designs
+            </span>
+            <button
+              type="button"
+              onClick={() => exportDesignsSummaryCsv(filteredWorkflows)}
+              disabled={filteredWorkflows.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] shadow-2xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => printDashboardSection('table')}
+              disabled={filteredWorkflows.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#2A4F7C] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print Summary</span>
+            </button>
+          </div>
         </div>
 
         {/* Filter Bar */}
-        <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-[#F4F7FB] p-2.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+        <div className="no-print mt-3 grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-[#F4F7FB] p-2.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
           <div className="xl:col-span-2">
             <label htmlFor="filter-design" className="block text-[11px] font-semibold text-slate-500">
               Search Design No or IBPO
@@ -349,7 +372,7 @@ export function HomeView({
         ) : (
           <>
             {/* Desktop Table */}
-            <div className="mt-3 hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
+            <div className="print-table-show mt-3 hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
               <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                 <thead className="bg-[#EEF3F8] text-[#1E3A5F]">
                   <tr>
@@ -430,7 +453,7 @@ export function HomeView({
             </div>
 
             {/* Mobile Card List */}
-            <div className="mt-3 space-y-2 md:hidden">
+            <div className="print-cards-hide mt-3 space-y-2 md:hidden">
               {filteredWorkflows.map((wf) => {
                 const isSelected = wf.record.DESIGNNO === selectedDesignNo;
                 return (

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -62,6 +63,8 @@ export interface DraftDesignInput {
 }
 
 interface EntryFormViewProps {
+  existingDesignNos?: readonly string[];
+  onViewExistingDesign?: (designNo: string) => void;
   onSuccess: (payload: EntrySaveSuccessPayload) => void;
   onError: (title: string, message: string) => void;
   onDraftChange?: (draft: DraftDesignInput | null) => void;
@@ -69,6 +72,8 @@ interface EntryFormViewProps {
 }
 
 export function EntryFormView({
+  existingDesignNos = [],
+  onViewExistingDesign,
   onSuccess,
   onError,
   onDraftChange,
@@ -89,6 +94,25 @@ export function EntryFormView({
   const designInputRef = useRef<HTMLInputElement>(null);
 
   const designMeta = CLT_WF_COLUMNS[0];
+
+  const existingDesignMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of existingDesignNos) {
+      const trimmed = d.trim();
+      if (trimmed) {
+        map.set(trimmed.toUpperCase(), trimmed);
+      }
+    }
+    return map;
+  }, [existingDesignNos]);
+
+  const matchedExistingDesignNo = useMemo(() => {
+    const trimmed = values.DESIGNNO.trim();
+    if (!trimmed) {
+      return null;
+    }
+    return existingDesignMap.get(trimmed.toUpperCase()) ?? null;
+  }, [existingDesignMap, values.DESIGNNO]);
 
   useEffect(() => {
     const handleOutsideMouseDown = (event: MouseEvent) => {
@@ -263,6 +287,14 @@ export function EntryFormView({
       return;
     }
 
+    if (matchedExistingDesignNo) {
+      onError(
+        'Duplicate Design No',
+        `Design No "${matchedExistingDesignNo}" is already saved in [dbo].[cloth_wf]. Select it in the timeline instead.`,
+      );
+      return;
+    }
+
     const validatedPayload = validateClientForm();
     if (!validatedPayload) {
       return;
@@ -302,7 +334,7 @@ export function EntryFormView({
   return (
     <section
       id="entry"
-      className="scroll-mt-4 rounded-2xl border border-slate-200 border-t-2 border-t-[#1E3A5F] bg-white p-3.5 shadow-xs sm:p-4"
+      className="no-print scroll-mt-4 rounded-2xl border border-slate-200 border-t-2 border-t-[#1E3A5F] bg-white p-3.5 shadow-xs sm:p-4"
     >
       <div className="flex flex-col gap-2 border-b border-slate-200 pb-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
@@ -473,6 +505,7 @@ export function EntryFormView({
                     ibpoOptions.map((opt, idx) => {
                       const isActive = idx === highlightedIndex;
                       const isPicked = selectedIbpo?.designNo === opt.designNo;
+                      const alreadySaved = existingDesignMap.has(opt.designNo.trim().toUpperCase());
                       return (
                         <button
                           key={opt.designNo}
@@ -504,6 +537,11 @@ export function EntryFormView({
                             <span className="truncate font-mono font-semibold text-slate-900">
                               {opt.designNo}
                             </span>
+                            {alreadySaved && (
+                              <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                Saved
+                              </span>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-500">
                             {opt.orderDate && <span>{formatDisplayDate(opt.orderDate)}</span>}
@@ -511,6 +549,30 @@ export function EntryFormView({
                         </button>
                       );
                     })
+                  )}
+                </div>
+              )}
+
+              {matchedExistingDesignNo && (
+                <div
+                  role="status"
+                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Already saved in <code className="font-mono">cloth_wf</code> (
+                      <strong className="font-mono">{matchedExistingDesignNo}</strong>)
+                    </span>
+                  </span>
+                  {onViewExistingDesign && (
+                    <button
+                      type="button"
+                      onClick={() => onViewExistingDesign(matchedExistingDesignNo)}
+                      className="font-semibold text-[#1E3A5F] underline underline-offset-2 hover:text-[#2A4F7C]"
+                    >
+                      View in Timeline →
+                    </button>
                   )}
                 </div>
               )}
@@ -650,7 +712,12 @@ export function EntryFormView({
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || Boolean(matchedExistingDesignNo)}
+              title={
+                matchedExistingDesignNo
+                  ? `Already saved in cloth_wf as ${matchedExistingDesignNo}`
+                  : undefined
+              }
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#2A4F7C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A5F] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
             >
               {isSubmitting ? (

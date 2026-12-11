@@ -26,7 +26,7 @@ export function NotificationBanner({ notification, onDismiss }: NotificationBann
         padding: '0 12px',
         pointerEvents: 'none',
       }}
-      className="top-alert-overlay"
+      className="top-alert-overlay no-print"
     >
       <div
         role="alert"
