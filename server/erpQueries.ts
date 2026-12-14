@@ -41,7 +41,7 @@ export async function searchIbpoDesignsFromErp(
   const trimmed = searchQuery.trim().slice(0, 50);
   const req = pool.request();
 
-  let whereClause = "WHERE NULLIF(LTRIM(RTRIM(Designno)), '') IS NOT NULL";
+  let whereClause = "WHERE Designno IS NOT NULL AND Designno <> ''";
   if (trimmed) {
     req.input('q', sql.NVarChar(60), `%${trimmed}%`);
     whereClause +=
@@ -127,9 +127,10 @@ export async function fetchEnrichedErpDataForDesigns(
     return resultMap;
   }
 
-  // Process in safe parameter batches of 40 designs
-  for (let offset = 0; offset < uniqueDesigns.length; offset += 40) {
-    const batch = uniqueDesigns.slice(offset, offset + 40);
+  // Process in safe parameter batches of up to 200 designs, executing all 11 independent
+  // read-only ERP queries in parallel across our pooled connections.
+  for (let offset = 0; offset < uniqueDesigns.length; offset += 200) {
+    const batch = uniqueDesigns.slice(offset, offset + 200);
 
     const runQuery = async (buildSql: (inList: string) => string) => {
       const req = pool.request();
@@ -208,18 +209,12 @@ export async function fetchEnrichedErpDataForDesigns(
       ),
       runQuery(
         (inList) => `
-        WITH Agg AS (
-          SELECT LTRIM(RTRIM(DesignNo)) AS DesignNo,
-                 MAX(chkdt) AS ActualDt,
-                 SUM(ISNULL(Chk_Mtr, 0)) AS Qty
-          FROM [${erpDb}].[dbo].[Production_Cloth_Chk]
-          WHERE DesignNo IN (${inList})
-          GROUP BY LTRIM(RTRIM(DesignNo))
-        ),
-        Latest AS (
+        WITH Ranked AS (
           SELECT LTRIM(RTRIM(DesignNo)) AS DesignNo,
                  refno,
                  APcno,
+                 MAX(chkdt) OVER (PARTITION BY LTRIM(RTRIM(DesignNo))) AS ActualDt,
+                 SUM(ISNULL(Chk_Mtr, 0)) OVER (PARTITION BY LTRIM(RTRIM(DesignNo))) AS Qty,
                  ROW_NUMBER() OVER (
                    PARTITION BY LTRIM(RTRIM(DesignNo))
                    ORDER BY chkdt DESC, refno DESC
@@ -227,9 +222,9 @@ export async function fetchEnrichedErpDataForDesigns(
           FROM [${erpDb}].[dbo].[Production_Cloth_Chk]
           WHERE DesignNo IN (${inList})
         )
-        SELECT a.DesignNo, a.ActualDt, a.Qty, l.refno AS LastRefNo, l.APcno AS LastPiece
-        FROM Agg a
-        LEFT JOIN Latest l ON l.DesignNo = a.DesignNo AND l.rn = 1;`,
+        SELECT DesignNo, ActualDt, Qty, refno AS LastRefNo, APcno AS LastPiece
+        FROM Ranked
+        WHERE rn = 1;`,
       ),
       runQuery(
         (inList) => `
@@ -270,7 +265,19 @@ export async function fetchEnrichedErpDataForDesigns(
       ),
     ]);
 
-    for (const row of bpRes.recordset ?? []) {
+    const bpRows = bpRes.recordset ?? [];
+    const yarnDlyRows = yarnDlyRes.recordset ?? [];
+    const yarnRcvRows = yarnRcvRes.recordset ?? [];
+    const sizingRows = sizingRes.recordset ?? [];
+    const warpRows = warpRes.recordset ?? [];
+    const weavingRows = weavingRes.recordset ?? [];
+    const greighChkRows = greighChkRes.recordset ?? [];
+    const procDlyRows = procDlyRes.recordset ?? [];
+    const finInwRows = finInwRes.recordset ?? [];
+    const finChkRows = finChkRes.recordset ?? [];
+    const graRows = graRes.recordset ?? [];
+
+    for (const row of bpRows) {
       const target = resultMap.get(normalizeDesignKey(String(row.DesignNo ?? '')));
       if (!target) continue;
       const orderDate = toDateOnlyFromDbValue(row.OrderDate);
@@ -304,22 +311,17 @@ export async function fetchEnrichedErpDataForDesigns(
       }
     };
 
-    assignSimpleStage(yarnDlyRes.recordset ?? [], 'GREYYARN', 'dbo.Yarn_Delivery');
-    assignSimpleStage(yarnRcvRes.recordset ?? [], 'DYEDYARN', 'dbo.Yarn_Received');
-    assignSimpleStage(
-      vendorRows(weavingRes.recordset),
-      'WEAVING',
-      'dbo.Vendor_Cloth_Inw',
-      'DC #',
-    );
-    assignSimpleStage(procDlyRes.recordset ?? [], 'PROCESSING', 'dbo.Cloth_Delivery', 'DC #');
-    assignSimpleStage(finInwRes.recordset ?? [], 'FINISHING', 'dbo.Cloth_Pur_Inw');
-    assignSimpleStage(finChkRes.recordset ?? [], 'INSPECTION', 'dbo.Cloth_Inw_Chk');
-    assignSimpleStage(graRes.recordset ?? [], 'DISPATCH', 'dbo.Cloth_GRA');
+    assignSimpleStage(yarnDlyRows, 'GREYYARN', 'dbo.Yarn_Delivery');
+    assignSimpleStage(yarnRcvRows, 'DYEDYARN', 'dbo.Yarn_Received');
+    assignSimpleStage(weavingRows, 'WEAVING', 'dbo.Vendor_Cloth_Inw', 'DC #');
+    assignSimpleStage(procDlyRows, 'PROCESSING', 'dbo.Cloth_Delivery', 'DC #');
+    assignSimpleStage(finInwRows, 'FINISHING', 'dbo.Cloth_Pur_Inw');
+    assignSimpleStage(finChkRows, 'INSPECTION', 'dbo.Cloth_Inw_Chk');
+    assignSimpleStage(graRows, 'DISPATCH', 'dbo.Cloth_GRA');
 
     // Stage 3: Warping & Sizing (combine Sizing_SetRepHead and Warp_Received, taking latest date)
     const sizingMap = new Map<string, { dt: string | null; qty: number | null }>();
-    for (const row of sizingRes.recordset ?? []) {
+    for (const row of sizingRows) {
       const key = normalizeDesignKey(String(row.DesignNo ?? ''));
       sizingMap.set(key, {
         dt: toDateOnlyFromDbValue(row.ActualDt),
@@ -327,7 +329,7 @@ export async function fetchEnrichedErpDataForDesigns(
       });
     }
     const warpMap = new Map<string, { dt: string | null; qty: number | null }>();
-    for (const row of warpRes.recordset ?? []) {
+    for (const row of warpRows) {
       const key = normalizeDesignKey(String(row.DesignNo ?? ''));
       warpMap.set(key, {
         dt: toDateOnlyFromDbValue(row.ActualDt),
@@ -352,7 +354,7 @@ export async function fetchEnrichedErpDataForDesigns(
     }
 
     // Stage 5: Greigh Inspection (dbo.Production_Cloth_Chk — latest check / last DC ref)
-    for (const row of greighChkRes.recordset ?? []) {
+    for (const row of greighChkRows) {
       const target = resultMap.get(normalizeDesignKey(String(row.DesignNo ?? '')));
       if (!target) continue;
       const actualDate = toDateOnlyFromDbValue(row.ActualDt);
@@ -370,8 +372,4 @@ export async function fetchEnrichedErpDataForDesigns(
   }
 
   return resultMap;
-}
-
-function vendorRows(rows: Array<Record<string, unknown>> | undefined) {
-  return rows ?? [];
 }

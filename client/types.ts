@@ -22,6 +22,7 @@ export interface HealthApiResponse {
 
 export interface ListRecordsResponse {
   ok: true;
+  mode?: 'base' | 'full';
   count: number;
   records: CltWfInput[];
   items?: EnrichedClothWfRecord[];

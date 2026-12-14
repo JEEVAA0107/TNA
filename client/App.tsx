@@ -10,6 +10,7 @@ import { NotificationBanner } from './components/NotificationBanner';
 import { WorkflowTimeline } from './components/WorkflowTimeline';
 import {
   ApiClientError,
+  fetchClothWfBase,
   fetchClothWfRecords,
   fetchErpDesignActuals,
   fetchHealthStatus,
@@ -43,6 +44,7 @@ export function App() {
   const [target, setTarget] = useState<TargetMetadata | null>(null);
   const [items, setItems] = useState<EnrichedClothWfRecord[]>([]);
   const [isLoadingRecords, setIsLoadingRecords] = useState<boolean>(true);
+  const [isSyncingErp, setIsSyncingErp] = useState<boolean>(false);
   const [planOverrideMap, setPlanOverrideMap] = useState<PlanOverrideMap>(() =>
     loadPlanOverrideMap(),
   );
@@ -53,6 +55,11 @@ export function App() {
   );
   const [loadingErpDesignNo, setLoadingErpDesignNo] = useState<string | null>(null);
   const prevDraftDesignRef = useRef<string | null>(null);
+  const itemsRef = useRef<EnrichedClothWfRecord[]>([]);
+  itemsRef.current = items;
+  const erpDetailsCacheRef = useRef<Record<string, ErpDesignActualsResponse>>(erpDetailsCache);
+  erpDetailsCacheRef.current = erpDetailsCache;
+  const loadSequenceRef = useRef<number>(0);
   const [notification, setNotification] = useState<NotificationItem | null>(null);
 
   const showNotification = useCallback(
@@ -68,10 +75,54 @@ export function App() {
   );
 
   const loadRecords = useCallback(
-    async (signal?: AbortSignal) => {
-      setIsLoadingRecords(true);
+    async (options: { forceRefresh?: boolean; signal?: AbortSignal } = {}) => {
+      const { forceRefresh = false, signal } = options;
+      const seq = ++loadSequenceRef.current;
+      const isInitialEmpty = itemsRef.current.length === 0;
+
+      if (isInitialEmpty) {
+        setIsLoadingRecords(true);
+      }
+      setIsSyncingErp(true);
+
+      let fullResolved = false;
+
+      // Progressive loading: fetch fast [dbo].[cloth_wf] rows in parallel with full ERP enrichment
+      const basePromise = fetchClothWfBase({ refresh: forceRefresh, signal })
+        .then((baseRes) => {
+          if (signal?.aborted || seq !== loadSequenceRef.current || fullResolved) {
+            return;
+          }
+          const prevByDesign = new Map(
+            itemsRef.current.map((item) => [item.record.DESIGNNO.toUpperCase(), item]),
+          );
+          const mergedBase: EnrichedClothWfRecord[] = baseRes.records.map((record) => {
+            const key = record.DESIGNNO.toUpperCase();
+            const existing = prevByDesign.get(key);
+            const cachedErp = erpDetailsCacheRef.current[record.DESIGNNO] ?? erpDetailsCacheRef.current[key];
+            return {
+              record,
+              ibpoNo: existing?.ibpoNo ?? cachedErp?.ibpoNo ?? null,
+              orderDate: existing?.orderDate ?? cachedErp?.orderDate ?? null,
+              targetDate: existing?.targetDate ?? cachedErp?.targetDate ?? null,
+              targetTotalDays: existing?.targetTotalDays ?? cachedErp?.targetTotalDays ?? null,
+              stageActuals: existing?.stageActuals ?? cachedErp?.stageActuals ?? {},
+            };
+          });
+          setItems(mergedBase);
+          setIsLoadingRecords(false);
+        })
+        .catch(() => {
+          // Wait for fullPromise error reporting rather than duplicating alerts on transient base errors
+        });
+
       try {
-        const res = await fetchClothWfRecords(signal);
+        const res = await fetchClothWfRecords({ refresh: forceRefresh, signal });
+        fullResolved = true;
+        if (signal?.aborted || seq !== loadSequenceRef.current) {
+          return;
+        }
+
         const enrichedList: EnrichedClothWfRecord[] =
           res.items ??
           res.records.map((record) => ({
@@ -82,7 +133,23 @@ export function App() {
             targetTotalDays: null,
             stageActuals: {},
           }));
+
         setItems(enrichedList);
+        setErpDetailsCache((prev) => {
+          const next = { ...prev };
+          for (const entry of enrichedList) {
+            next[entry.record.DESIGNNO] = {
+              ok: true,
+              designNo: entry.record.DESIGNNO,
+              ibpoNo: entry.ibpoNo,
+              orderDate: entry.orderDate,
+              targetDate: entry.targetDate,
+              targetTotalDays: entry.targetTotalDays,
+              stageActuals: entry.stageActuals,
+            };
+          }
+          return next;
+        });
         setSelectedDesignNo((prev) => {
           if (
             prev &&
@@ -104,7 +171,11 @@ export function App() {
             : 'Unable to load records from [dbo].[cloth_wf].';
         showNotification('error', 'Database Load Error', msg);
       } finally {
-        setIsLoadingRecords(false);
+        void basePromise;
+        if (seq === loadSequenceRef.current && !signal?.aborted) {
+          setIsLoadingRecords(false);
+          setIsSyncingErp(false);
+        }
       }
     },
     [showNotification],
@@ -118,7 +189,7 @@ export function App() {
         // Fallback metadata displayed until server responds
       });
 
-    void loadRecords(controller.signal);
+    void loadRecords({ signal: controller.signal });
     return () => controller.abort();
   }, [loadRecords]);
 
@@ -165,13 +236,13 @@ export function App() {
   }, [activeDraftDesignNo, draftInput?.ibpoNo]);
 
   useEffect(() => {
-    if (!activeDraftDesignNo || isDraftSaved || erpDetailsCache[activeDraftDesignNo]) {
+    if (!activeDraftDesignNo || isDraftSaved || erpDetailsCacheRef.current[activeDraftDesignNo]) {
       setLoadingErpDesignNo(null);
       return;
     }
 
     const controller = new AbortController();
-    const delayMs = draftInput?.ibpoNo ? 0 : 350;
+    const delayMs = draftInput?.ibpoNo ? 0 : 250;
     const timer = setTimeout(() => {
       setLoadingErpDesignNo(activeDraftDesignNo);
       fetchErpDesignActuals(activeDraftDesignNo, controller.signal)
@@ -185,7 +256,9 @@ export function App() {
           // Keep draft timeline functional even if transient ERP lookup fails or aborts
         })
         .finally(() => {
-          setLoadingErpDesignNo((curr) => (curr === activeDraftDesignNo ? null : curr));
+          if (!controller.signal.aborted) {
+            setLoadingErpDesignNo((curr) => (curr === activeDraftDesignNo ? null : curr));
+          }
         });
     }, delayMs);
 
@@ -193,7 +266,7 @@ export function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeDraftDesignNo, draftInput?.ibpoNo, isDraftSaved, erpDetailsCache]);
+  }, [activeDraftDesignNo, draftInput?.ibpoNo, isDraftSaved]);
 
   const draftWorkflow = useMemo(() => {
     if (!draftInput || !activeDraftDesignNo || isDraftSaved) {
@@ -278,7 +351,7 @@ export function App() {
       });
       setSelectedDesignNo(payload.record.DESIGNNO);
       showNotification('success', 'Record Inserted Successfully', payload.message);
-      void loadRecords();
+      void loadRecords({ forceRefresh: true });
     },
     [erpDetailsCache, loadRecords, showNotification],
   );
@@ -375,16 +448,22 @@ export function App() {
               className="hidden items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200/90 sm:inline-flex sm:text-sm"
             >
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              <span>{target?.configured ? 'Live ERP Synced' : 'ERP Actuals + Safe INSERT'}</span>
+              <span>
+                {isSyncingErp
+                  ? 'Syncing ERP actuals...'
+                  : target?.configured
+                    ? 'Live ERP Synced'
+                    : 'ERP Actuals + Safe INSERT'}
+              </span>
             </span>
 
             <button
               type="button"
-              onClick={() => void loadRecords()}
-              disabled={isLoadingRecords}
+              onClick={() => void loadRecords({ forceRefresh: true })}
+              disabled={isLoadingRecords || isSyncingErp}
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#2A4F7C] disabled:opacity-50 sm:text-sm"
             >
-              <RefreshCw className={`h-4 w-4 ${isLoadingRecords ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${isLoadingRecords || isSyncingErp ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
           </div>

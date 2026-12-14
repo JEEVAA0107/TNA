@@ -124,12 +124,20 @@ export function EntryFormView({
     return () => document.removeEventListener('mousedown', handleOutsideMouseDown);
   }, []);
 
+  const initialIbpoLoadedRef = useRef(false);
+
   useEffect(() => {
     const controller = new AbortController();
+    const trimmed = ibpoSearch.trim();
+    const delayMs = !trimmed && !initialIbpoLoadedRef.current ? 0 : 150;
+
     const timer = setTimeout(() => {
       setIsLoadingIbpo(true);
       fetchIbpoDesigns(ibpoSearch, controller.signal)
         .then((res) => {
+          if (!trimmed) {
+            initialIbpoLoadedRef.current = true;
+          }
           setIbpoOptions(res.designs);
           setHighlightedIndex(0);
         })
@@ -137,9 +145,11 @@ export function EntryFormView({
           // Ignore abort or transient search errors cleanly
         })
         .finally(() => {
-          setIsLoadingIbpo(false);
+          if (!controller.signal.aborted) {
+            setIsLoadingIbpo(false);
+          }
         });
-    }, 200);
+    }, delayMs);
 
     return () => {
       clearTimeout(timer);

@@ -18,7 +18,12 @@ import {
   listClothWfRecords,
   mapDatabaseError,
   type DbPoolLike,
+  type DbQueryOptions,
 } from '../server/db.js';
+import {
+  fetchEnrichedErpDataForDesigns,
+  searchIbpoDesignsFromErp,
+} from '../server/erpQueries.js';
 import {
   buildAuthorizedInsertStatement,
   buildAuthorizedSelectStatement,
@@ -540,4 +545,136 @@ test('CSV export builders escape formulas and include all 9 production stages', 
   assert.equal(timelineLines.length, 10); // 1 header + 9 stages
   assert.match(timelineCsv, /dbo\.Vendor_Cloth_Inw/);
   assert.match(timelineCsv, /DC # 98/);
+});
+
+test('ERP queries use SARGable design filter and parallel 11-table queries with single-pass Production_Cloth_Chk CTE', async () => {
+  const executedSql: string[] = [];
+
+  const fakeSqlTypes = {
+    NVarChar: () => 'NVarChar',
+  };
+
+  const fakePool = {
+    request() {
+      const req = {
+        input() {
+          return req;
+        },
+        async query(command: string) {
+          executedSql.push(command);
+          if (command.includes('[BuyOrd_Posting]') && command.includes('WHERE Designno IS NOT NULL')) {
+            return {
+              recordset: [{ IbpoNo: '12566', DesignNo: 'DEPL000-12566', OrderDate: '2026-12-09', TargetDate: '2026-12-12' }],
+            };
+          }
+          if (command.includes('[BuyOrd_Posting]')) {
+            return {
+              recordset: [{ DesignNo: 'DEPL000-12566', IbpoNo: '12566', OrderDate: '2026-12-09', TargetDate: '2026-12-12' }],
+            };
+          }
+          if (command.includes('[Yarn_Delivery]')) {
+            return {
+              recordset: [{ DesignNo: 'DEPL000-12566', ActualDt: '2026-12-09', Qty: 100 }],
+            };
+          }
+          if (command.includes('[Vendor_Cloth_Inw]')) {
+            return {
+              recordset: [{ DesignNo: 'DEPL000-12566', ActualDt: '2026-12-10', Qty: 200, LastDc: '88' }],
+            };
+          }
+          if (command.includes('[Production_Cloth_Chk]')) {
+            return {
+              recordset: [{ DesignNo: 'DEPL000-12566', ActualDt: '2026-12-11', Qty: 195, LastRefNo: '178848', LastPiece: 'V1/1' }],
+            };
+          }
+          return { recordset: [] };
+        },
+      };
+      return req;
+    },
+  };
+
+  const ibpoResults = await searchIbpoDesignsFromErp(
+    fakeSqlTypes as never,
+    fakePool as never,
+    'Dinesh_Weaving_ERP',
+    '12566',
+  );
+  assert.equal(ibpoResults.length, 1);
+  assert.ok(!executedSql[0]?.includes('NULLIF(LTRIM(RTRIM(Designno))'));
+  assert.match(executedSql[0] ?? '', /Designno IS NOT NULL AND Designno <> ''/);
+
+  const erpMap = await fetchEnrichedErpDataForDesigns(
+    fakeSqlTypes as never,
+    fakePool as never,
+    'Dinesh_Weaving_ERP',
+    ['DEPL000-12566'],
+  );
+  assert.equal(executedSql.length, 12); // 1 for searchIbpo + 11 parallel ERP queries
+  const prodChkSql = executedSql.find((s) => s.includes('[Production_Cloth_Chk]')) ?? '';
+  assert.match(prodChkSql, /WITH Ranked AS/);
+  assert.ok(!prodChkSql.includes('Agg AS'));
+
+  const details = erpMap.get('DEPL000-12566');
+  assert.equal(details?.ibpoNo, '12566');
+  assert.equal(details?.stageActuals.GREYYARN?.actualDate, '2026-12-09');
+  assert.equal(details?.stageActuals.WEAVING?.lastRef, 'DC # 88');
+  assert.equal(details?.stageActuals.GINSPECTION?.lastRef, 'Ref #178848 • V1/1');
+});
+
+test('GET /api/cloth-wf supports progressive ?include=base mode, ?refresh=1 forwarding, and Server-Timing header', async () => {
+  const seenBaseOpts: DbQueryOptions[] = [];
+  const seenFullOpts: DbQueryOptions[] = [];
+
+  const app = createApp({
+    serveStatic: false,
+    listRecords: async (opts) => {
+      seenBaseOpts.push(opts ?? {});
+      return [VALID_SAMPLE];
+    },
+    listEnrichedRecords: async (opts) => {
+      seenFullOpts.push(opts ?? {});
+      return [
+        {
+          record: VALID_SAMPLE,
+          ibpoNo: '12566',
+          orderDate: '2026-12-09',
+          targetDate: '2026-12-12',
+          targetTotalDays: 3,
+          stageActuals: {},
+        },
+      ];
+    },
+  });
+
+  const srv = await startTestServer(app);
+  try {
+    const baseRes = await fetch(`${srv.baseUrl}/api/cloth-wf?include=base`);
+    assert.equal(baseRes.status, 200);
+    assert.match(baseRes.headers.get('server-timing') ?? '', /^app;dur=/);
+    const baseJson = (await baseRes.json()) as {
+      ok: boolean;
+      mode: string;
+      count: number;
+      items: Array<{ ibpoNo: string | null }>;
+    };
+    assert.equal(baseJson.mode, 'base');
+    assert.equal(baseJson.count, 1);
+    assert.equal(baseJson.items[0]?.ibpoNo, null);
+    assert.equal(seenBaseOpts[0]?.forceRefresh, false);
+    assert.equal(seenFullOpts.length, 0);
+
+    const refreshRes = await fetch(`${srv.baseUrl}/api/cloth-wf?refresh=1`);
+    assert.equal(refreshRes.status, 200);
+    const refreshJson = (await refreshRes.json()) as {
+      ok: boolean;
+      mode: string;
+      items: Array<{ ibpoNo: string | null }>;
+    };
+    assert.equal(refreshJson.mode, 'full');
+    assert.equal(refreshJson.items[0]?.ibpoNo, '12566');
+    assert.equal(seenFullOpts[0]?.forceRefresh, true);
+  } finally {
+    await srv.close();
+  }
 });

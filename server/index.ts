@@ -1,11 +1,14 @@
 import http from 'node:http';
 import { loadServerPort, getSafeTargetMetadata } from './config.js';
 import { createApp } from './app.js';
-import { closeConnectionPool } from './db.js';
+import { closeConnectionPool, preloadDbDriver, warmupDatabase } from './db.js';
+
+declare const __TNA_PROD_BUNDLE__: boolean | undefined;
 
 const port = loadServerPort();
-const isProduction = process.env.NODE_ENV === 'production';
-const app = createApp();
+const isProdBundle = typeof __TNA_PROD_BUNDLE__ !== 'undefined' && __TNA_PROD_BUNDLE__;
+const isProduction = isProdBundle || process.env.NODE_ENV === 'production';
+const app = createApp({ serveStatic: isProduction });
 const target = getSafeTargetMetadata();
 const server = http.createServer(app);
 
@@ -29,6 +32,9 @@ async function start() {
     console.log(
       `[server] Listening on http://localhost:${port} (${isProduction ? 'production' : 'single-port dev'}) | target=[${target.schema}].[${target.table}] | mode=${target.mode} | configured=${target.configured}`,
     );
+    // Warm up SQL driver, pooled connections, and initial dashboard data asynchronously right after port bind
+    preloadDbDriver();
+    void warmupDatabase({ preloadInitialData: true });
   });
 }
 

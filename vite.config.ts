@@ -9,9 +9,18 @@ export default defineConfig({
       usePolling: true,
       interval: 1000,
     },
+    warmup: {
+      clientFiles: [
+        './client/App.tsx',
+        './client/components/HomeView.tsx',
+        './client/components/EntryFormView.tsx',
+        './client/components/WorkflowTimeline.tsx',
+      ],
+    },
   },
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
+    target: 'es2022',
   },
 });
